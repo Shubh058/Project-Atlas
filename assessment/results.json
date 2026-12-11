@@ -122,7 +122,7 @@
         "mode": "js-module",
         "target": "candidate/controller/missionController.js"
       },
-      "timestamp": "2026-12-11T06:30:03.907Z",
+      "timestamp": "2026-12-11T06:43:30.034Z",
       "baselineSummary": {
         "currentAvgSimTime": 4.5886,
         "baselineAvgSimTime": 5.7521,
@@ -247,5 +247,5 @@
       ]
     }
   },
-  "updatedAt": "2026-12-11T06:30:03.913Z"
+  "updatedAt": "2026-12-11T06:43:30.038Z"
 }

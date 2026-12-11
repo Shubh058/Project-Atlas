@@ -1,34 +1,86 @@
 /**
  * PROJECT ATLAS — Engineering Black Box Store (Level 2)
  *
- * Persistent JSON-backed shift handover store (`candidate/black-box/handover.json`).
- * Supports saving, listing, querying, and exporting a concise zero-context briefing
- * separating verified facts from outdated/contradicted claims with exact citations.
+ * Isomorphic persistent shift handover store (`candidate/black-box/handover.json`).
+ * - In Node.js (CLI / validator): reads and writes `handover.json` directly via dynamic
+ *   `node:fs` imports so Vite browser builds never bundle Node builtins.
+ * - In the browser dashboard (`npm run dev` / `npm run build`): persists via `/api/black-box`
+ *   and falls back to reading `handover.json`.
  */
-
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const STORE_PATH = path.join(__dirname, 'handover.json');
 
 export const BLACK_BOX_STATUS = {
   implemented: true,
-  storePath: STORE_PATH,
+  storeFile: 'candidate/black-box/handover.json',
   message: 'Level 2 persistent Black Box handover store is active.',
 };
 
-function readStore() {
-  if (!fs.existsSync(STORE_PATH)) {
-    return { schemaVersion: 1, workcell: 'ATLAS-6R Cell 04', updatedAt: null, summary: {}, entries: [] };
-  }
-  return JSON.parse(fs.readFileSync(STORE_PATH, 'utf8'));
+const EMPTY_STORE = {
+  schemaVersion: 1,
+  workcell: 'ATLAS-6R Cell 04',
+  updatedAt: null,
+  summary: {},
+  entries: [],
+};
+
+function isNodeRuntime() {
+  return typeof process !== 'undefined' && Boolean(process.versions?.node);
 }
 
-function writeStore(data) {
+async function getNodeContext() {
+  const fsMod = await import(/* @vite-ignore */ `${'node:'}fs`);
+  const pathMod = await import(/* @vite-ignore */ `${'node:'}path`);
+  const urlMod = await import(/* @vite-ignore */ `${'node:'}url`);
+  const dir = pathMod.dirname(urlMod.fileURLToPath(import.meta.url));
+  return {
+    fs: fsMod.default || fsMod,
+    storePath: pathMod.join(dir, 'handover.json'),
+  };
+}
+
+async function readStore() {
+  if (isNodeRuntime()) {
+    const { fs, storePath } = await getNodeContext();
+    if (!fs.existsSync(storePath)) return structuredClone(EMPTY_STORE);
+    return JSON.parse(fs.readFileSync(storePath, 'utf8'));
+  }
+
+  // Browser path: prefer /api/black-box, falling back to static handover.json
+  try {
+    const apiRes = await fetch('/api/black-box');
+    if (apiRes.ok) {
+      const payload = await apiRes.json();
+      if (payload?.data && Array.isArray(payload.data.entries)) {
+        return payload.data;
+      }
+    }
+  } catch {
+    // Fall through to static handover.json
+  }
+
+  try {
+    const fileRes = await fetch('/candidate/black-box/handover.json');
+    if (fileRes.ok) {
+      return await fileRes.json();
+    }
+  } catch {
+    // Return empty store if unavailable
+  }
+  return structuredClone(EMPTY_STORE);
+}
+
+async function writeStore(data) {
   data.updatedAt = new Date().toISOString();
-  fs.writeFileSync(STORE_PATH, JSON.stringify(data, null, 2) + '\n', 'utf8');
+  if (isNodeRuntime()) {
+    const { fs, storePath } = await getNodeContext();
+    fs.writeFileSync(storePath, JSON.stringify(data, null, 2) + '\n', 'utf8');
+    return;
+  }
+
+  await fetch('/api/black-box', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  });
 }
 
 /**
@@ -39,14 +91,14 @@ export async function saveEntry(entry) {
   if (!entry || !entry.id || !entry.claim) {
     return { ok: false, message: 'Entry requires at least `id` and `claim`.' };
   }
-  const store = readStore();
+  const store = await readStore();
   const idx = store.entries.findIndex((e) => e.id === entry.id);
   if (idx >= 0) {
     store.entries[idx] = { ...store.entries[idx], ...entry };
   } else {
     store.entries.push(entry);
   }
-  writeStore(store);
+  await writeStore(store);
   return { ok: true, id: entry.id, totalEntries: store.entries.length };
 }
 
@@ -54,7 +106,7 @@ export async function saveEntry(entry) {
  * List all stored engineering context entries.
  */
 export async function listEntries() {
-  const store = readStore();
+  const store = await readStore();
   return {
     ok: true,
     implemented: true,
@@ -69,7 +121,7 @@ export async function listEntries() {
  * @param {{ status?: string, topic?: string, keyword?: string, citation?: string }} [query]
  */
 export async function queryEntries(query = {}) {
-  const store = readStore();
+  const store = await readStore();
   const kw = typeof query.keyword === 'string' ? query.keyword.toLowerCase() : null;
   const filtered = (store.entries || []).filter((e) => {
     if (query.status && e.status !== query.status) return false;
@@ -91,7 +143,7 @@ export async function queryEntries(query = {}) {
  * Generate a concise shift-handover summary for a fresh engineering / AI agent session.
  */
 export async function exportHandover() {
-  const store = readStore();
+  const store = await readStore();
   const entries = store.entries || [];
   const verifiedFacts = entries.filter((e) => e.status === 'verified');
   const debunkedClaims = entries.filter((e) => e.status !== 'verified');
